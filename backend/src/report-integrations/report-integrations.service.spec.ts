@@ -35,6 +35,9 @@ describe('ReportIntegrationsService', () => {
       report: {
         findUnique: jest.fn(),
       },
+      user: {
+        findUnique: jest.fn().mockResolvedValue(null),
+      },
       report_integration_event: {
         findUnique: jest.fn(),
         findFirst: jest.fn(),
@@ -47,6 +50,7 @@ describe('ReportIntegrationsService', () => {
         findMany: jest.fn(),
         upsert: jest.fn(),
         create: jest.fn(),
+        update: jest.fn(),
       },
       integration_config: {
         findFirst: jest.fn(),
@@ -267,6 +271,87 @@ describe('ReportIntegrationsService', () => {
   });
 
   describe('findEventByReportId', () => {
+    const eventoEnviado = (messages: any[] = []) => ({
+      id: 1,
+      report_id: 10,
+      external_event_id: '77',
+      status: 'sent',
+      environment: 'homologation',
+      attempt_count: 0,
+      last_attempt_at: null,
+      last_error: null,
+      created_at: new Date(),
+      updated_at: new Date(),
+      messages,
+      report: {
+        participation: {
+          context_id: 1,
+          user_id: 42,
+          integration_training_mode: true,
+        },
+      },
+    });
+
+    it('evento já enviado: sincroniza e devolve as mensagens do ePHEM (o app abre a conversa por aqui)', async () => {
+      prisma.report_integration_event.findUnique.mockResolvedValue(
+        eventoEnviado(),
+      );
+      const sincronizadas = [
+        {
+          id: 5,
+          externalMessageId: '9',
+          direction: 'inbound',
+          body: 'Resposta da equipe',
+          author: 'Equipe',
+          remoteCreatedAt: null,
+          createdAt: new Date(),
+        },
+      ];
+      const sync = jest
+        .spyOn(service, 'syncMessages')
+        .mockResolvedValue(sincronizadas as any);
+
+      const result = await service.findEventByReportId(10, 42);
+
+      expect(sync).toHaveBeenCalledWith(1, 42);
+      expect(result!.messages).toEqual(sincronizadas);
+    });
+
+    it('falha ao sincronizar: devolve as mensagens já gravadas', async () => {
+      prisma.report_integration_event.findUnique.mockResolvedValue(
+        eventoEnviado([
+          {
+            id: 3,
+            external_message_id: '8',
+            direction: 'inbound',
+            body: 'gravada',
+            author: null,
+            remote_created_at: null,
+            created_at: new Date(),
+          },
+        ]),
+      );
+      jest
+        .spyOn(service, 'syncMessages')
+        .mockRejectedValue(new Error('integrador fora'));
+
+      const result = await service.findEventByReportId(10, 42);
+
+      expect(result!.messages!.map((m) => m.body)).toEqual(['gravada']);
+    });
+
+    it('evento ainda não enviado: não sincroniza', async () => {
+      prisma.report_integration_event.findUnique.mockResolvedValue({
+        ...eventoEnviado(),
+        external_event_id: null,
+      });
+      const sync = jest.spyOn(service, 'syncMessages');
+
+      await service.findEventByReportId(10, 42);
+
+      expect(sync).not.toHaveBeenCalled();
+    });
+
     it('deve retornar null se não existir', async () => {
       prisma.report_integration_event.findUnique.mockResolvedValue(null);
       expect(await service.findEventByReportId(999, 1)).toBeNull();
@@ -1598,6 +1683,19 @@ describe('ReportIntegrationsService', () => {
       expect(rows).toHaveLength(1);
       expect(rows[0].body).toBe('ola');
       expect(ephemClient.getMessages).toHaveBeenCalled();
+      // a data remota tambem e gravada no update, corrigindo linhas antigas que ficaram null
+      expect(prisma.report_integration_message.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          create: expect.objectContaining({
+            author: 'suporte',
+            remote_created_at: createdAt,
+          }),
+          update: expect.objectContaining({
+            author: 'suporte',
+            remote_created_at: createdAt,
+          }),
+        }),
+      );
     });
 
     it('usa campo body quando message não vem da Ephem', async () => {
@@ -1638,12 +1736,160 @@ describe('ReportIntegrationsService', () => {
 
       const rows = await service.syncMessages(4, 1);
       expect(rows[0].body).toBe('só body');
+      // sem data remota, o update nao apaga uma data ja gravada
+      const upsertArgs =
+        prisma.report_integration_message.upsert.mock.calls[0][0];
+      expect(upsertArgs.update).not.toHaveProperty('remote_created_at');
       expect(prisma.report_integration_message.upsert).toHaveBeenCalledWith(
         expect.objectContaining({
           create: expect.objectContaining({ body: 'só body' }),
           update: expect.objectContaining({ body: 'só body' }),
         }),
       );
+    });
+
+    const prepararSync = (remotas: any[]) => {
+      prisma.report_integration_event.findUnique.mockResolvedValue({
+        id: 7,
+        external_event_id: 'ext-7',
+        environment: 'homologation',
+        report: { participation: { context_id: 5, user_id: 1 } },
+      });
+      prisma.integration_config.findFirst.mockResolvedValue({
+        base_url_production: null,
+        base_url_homologation: 'https://homol.test',
+        auth_config: { token: 'tok' },
+        timeout_ms: 8000,
+      });
+      ephemClient.getMessages.mockResolvedValue(remotas);
+      prisma.report_integration_message.upsert.mockResolvedValue({});
+      prisma.report_integration_message.update.mockResolvedValue({});
+    };
+
+    it('mensagem enviada pelo app que volta do ePHEM é ligada à enviada, sem duplicar (eco)', async () => {
+      prepararSync([
+        { id: 501, body: 'Mensagem do app', author: 'GDS App' },
+        { id: 502, body: 'Resposta da equipe', author: 'ROSÁRIO, Isaac' },
+      ]);
+      prisma.report_integration_message.findMany
+        // ids remotos ja gravados
+        .mockResolvedValueOnce([])
+        // enviadas pelo app ainda sem id remoto
+        .mockResolvedValueOnce([
+          {
+            id: 10,
+            direction: 'outbound',
+            external_message_id: null,
+            body: 'Mensagem do app',
+          },
+        ])
+        // listagem final
+        .mockResolvedValueOnce([]);
+
+      await service.syncMessages(7, 1);
+
+      expect(prisma.report_integration_message.update).toHaveBeenCalledWith({
+        where: { id: 10 },
+        data: { external_message_id: '501' },
+      });
+      // so a resposta da equipe vira mensagem recebida
+      expect(prisma.report_integration_message.upsert).toHaveBeenCalledTimes(1);
+      expect(
+        prisma.report_integration_message.upsert.mock.calls[0][0].create,
+      ).toEqual(
+        expect.objectContaining({
+          external_message_id: '502',
+          direction: 'inbound',
+          body: 'Resposta da equipe',
+        }),
+      );
+    });
+
+    it('eco com o cabeçalho do autor ("Nome (email) via GDS:") também é ligado à enviada', async () => {
+      prepararSync([
+        {
+          id: 601,
+          body: 'João Ramos (joao.ramos@email.com) via GDS:\nMensagem do app',
+          author: 'GDS App',
+        },
+      ]);
+      prisma.report_integration_message.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([
+          {
+            id: 12,
+            direction: 'outbound',
+            external_message_id: null,
+            body: 'Mensagem do app',
+          },
+        ])
+        .mockResolvedValueOnce([]);
+
+      await service.syncMessages(7, 1);
+
+      expect(prisma.report_integration_message.update).toHaveBeenCalledWith({
+        where: { id: 12 },
+        data: { external_message_id: '601' },
+      });
+      expect(prisma.report_integration_message.upsert).not.toHaveBeenCalled();
+    });
+
+    it('enviada já ligada ao id remoto não tem o texto sobrescrito pelo do ePHEM', async () => {
+      prepararSync([
+        {
+          id: 602,
+          body: 'João Ramos (joao.ramos@email.com) via GDS:\nMensagem do app',
+          author: 'GDS App',
+        },
+      ]);
+      prisma.report_integration_message.findMany
+        .mockResolvedValueOnce([
+          { external_message_id: '602', direction: 'outbound' },
+        ])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([]);
+
+      await service.syncMessages(7, 1);
+
+      expect(prisma.report_integration_message.update).not.toHaveBeenCalled();
+      expect(prisma.report_integration_message.upsert).not.toHaveBeenCalled();
+    });
+
+    it('id remoto já gravado não é religado a outra mensagem enviada', async () => {
+      prepararSync([{ id: 501, body: 'Mensagem do app', author: 'GDS App' }]);
+      prisma.report_integration_message.findMany
+        .mockResolvedValueOnce([{ external_message_id: '501' }])
+        .mockResolvedValueOnce([
+          {
+            id: 11,
+            direction: 'outbound',
+            external_message_id: null,
+            body: 'Mensagem do app',
+          },
+        ])
+        .mockResolvedValueOnce([]);
+
+      await service.syncMessages(7, 1);
+
+      expect(prisma.report_integration_message.update).not.toHaveBeenCalled();
+      expect(prisma.report_integration_message.upsert).toHaveBeenCalledTimes(1);
+    });
+
+    it('mensagem apagada no ePHEM (corpo vazio) é ignorada e as vazias já gravadas não aparecem', async () => {
+      prepararSync([{ id: 503, body: '   ', author: 'ROSÁRIO, Isaac' }]);
+      const agora = new Date();
+      prisma.report_integration_message.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([
+          { id: 1, direction: 'inbound', body: '', created_at: agora },
+          { id: 2, direction: 'inbound', body: 'ok', created_at: agora },
+        ]);
+
+      const rows = await service.syncMessages(7, 1);
+
+      expect(prisma.report_integration_message.upsert).not.toHaveBeenCalled();
+      expect(rows.map((r) => r.body)).toEqual(['ok']);
     });
   });
 
@@ -1862,9 +2108,26 @@ describe('ReportIntegrationsService', () => {
         created_at: new Date(),
       });
 
+      prisma.user.findUnique.mockResolvedValue({
+        name: 'João Ramos',
+        email: 'joao.ramos@email.com',
+      });
+
       const dto = await service.sendMessage(2, 'texto', 3);
       expect(dto.body).toBe('texto');
-      expect(ephemClient.sendMessage).toHaveBeenCalled();
+      // o autor vai junto para o integrador montar o cabeçalho da nota no ePHEM
+      expect(ephemClient.sendMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ baseUrl: 'https://api' }),
+        'e9',
+        'texto',
+        { name: 'João Ramos', email: 'joao.ramos@email.com' },
+      );
+      expect(prisma.report_integration_message.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          external_message_id: 'out-1',
+          body: 'texto',
+        }),
+      });
     });
   });
 

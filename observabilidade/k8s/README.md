@@ -10,7 +10,7 @@ Manifests mínimos para subir apenas a imagem **grafana/otel-lgtm** no cluster, 
 |----------|-----------|
 | `namespace.yaml` | Namespace `gds-observabilidade` |
 | `lgtm-stack.yaml` | Service + Deployment (`otel-lgtm`) |
-| `ingress.yaml` | ingress-nginx (+ cert-manager): Grafana + OTLP HTTP com **whitelist de IP** no OTLP |
+| `ingress.yaml` | Traefik (+ cert-manager): Grafana + OTLP HTTP com **allowlist de IP** no OTLP |
 | `deploy.sh` | Aplica manifests (inclui Ingress) e espera o rollout |
 
 ## Deploy
@@ -52,22 +52,22 @@ O `lgtm-stack.yaml` define `GF_AUTH_ANONYMOUS_ENABLED=false` no container para *
 
 ## Ingress (Grafana + OTLP com filtro de origem)
 
-Alinhado a um Ingress **ingress-nginx** + **cert-manager** (ex.: Metabase: `ingressClassName: nginx`, `cert-manager.io/cluster-issuer: letsencrypt-prod`, `proxy-body-size`, `ssl-redirect`).
+Alinhado a um Ingress **Traefik** + **cert-manager** (ex.: Metabase: `ingressClassName: traefik`, `cert-manager.io/cluster-issuer: letsencrypt-prod` e um `Middleware` `redirect-https`). Até novembro de 2026 o cluster usava o ingress-nginx, que foi aposentado.
 
-1. No Ingress OTLP, `nginx.ingress.kubernetes.io/whitelist-source-range` deve listar o **IP público de saída** da VPS onde corre o backend (no repo: `212.85.20.154/32`). Vários: `"IP1/32,IP2/32"` (vírgula, sem espaços).
+1. No `Middleware` `gds-otel-ingress-allowlist`, `ipAllowList.sourceRange` deve listar o **IP público de saída** da VPS onde corre o backend (no repo: `212.85.20.154/32`). Vários: um item por IP na lista.
 2. Ajuste `host` e `secretName` nos dois Ingress se não usar `gds-grafana.maolabs.com.br` e `gds-otel.maolabs.com.br`.
-3. DNS desses nomes deve apontar para o IP onde o **ingress-nginx** expõe HTTP/HTTPS (ex.: mesmo nó k3s com `svclb` ou LoadBalancer).
+3. DNS desses nomes deve apontar para o IP onde o **Traefik** expõe HTTP/HTTPS (ex.: mesmo nó k3s com `svclb` ou LoadBalancer). O Service do Traefik tem de usar `externalTrafficPolicy: Local`, senão o allowlist vê um IP interno em vez do IP do cliente.
 
 | Host | Backend | Filtro |
 |------|---------|--------|
 | `gds-grafana.maolabs.com.br` | Service `otel-lgtm:3000` | Não (use login forte no Grafana) |
-| `gds-otel.maolabs.com.br` | Service `otel-lgtm:4318` | **Sim** — `whitelist-source-range` |
+| `gds-otel.maolabs.com.br` | Service `otel-lgtm:4318` | **Sim** — `ipAllowList` |
 
 **Backend na VPS1 (fora do cluster):** use `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf` e `OTEL_EXPORTER_OTLP_ENDPOINT=https://gds-otel.maolabs.com.br`.
 
 **Let's Encrypt:** o cert-manager cria Ingress temporário para `/.well-known/acme-challenge/` — em geral **não** passa pela whitelist deste host; se o certificado falhar, confira `kubectl describe certificate -n gds-observabilidade` e ordem das regras.
 
-**Proxy à frente (Cloudflare, etc.):** o nginx vê o IP do proxy; ajuste whitelist no proxy ou use `use-forwarded-headers` / `real-ip` conforme a doc do ingress-nginx.
+**Proxy à frente (Cloudflare, etc.):** o Traefik vê o IP do proxy; ajuste o allowlist no proxy ou configure `ipStrategy` no `ipAllowList` e `forwardedHeaders.trustedIPs` no Traefik.
 
 ## Backend no mesmo cluster (OTLP)
 

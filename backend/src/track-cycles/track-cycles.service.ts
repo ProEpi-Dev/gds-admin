@@ -713,6 +713,7 @@ export class TrackCyclesService {
                 id: true,
                 name: true,
                 email: true,
+                external_identifier: true,
               },
             },
           },

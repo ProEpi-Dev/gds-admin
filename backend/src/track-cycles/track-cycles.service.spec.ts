@@ -423,6 +423,32 @@ describe('TrackCyclesService', () => {
     expect(result[0].progress_percentage).toBe(50);
   });
 
+  it('getStudentsProgress() traz a matrícula para a exportação', async () => {
+    (prisma.track_cycle.findUnique as jest.Mock).mockResolvedValue({ id: 1 });
+    (prisma.track_progress.findMany as jest.Mock).mockResolvedValue([]);
+
+    await service.getStudentsProgress(1, 1);
+
+    expect(prisma.track_progress.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        include: {
+          participation: {
+            include: {
+              user: {
+                select: {
+                  id: true,
+                  name: true,
+                  email: true,
+                  external_identifier: true,
+                },
+              },
+            },
+          },
+        },
+      }),
+    );
+  });
+
   describe('replaceSchedules()', () => {
     const cycleRow = {
       id: 1,

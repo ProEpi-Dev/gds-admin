@@ -84,6 +84,18 @@ type IntegrationEnvelopeMapping = {
   eventSourceLocationIdFieldKey: string;
 };
 
+/**
+ * Mensagens enviadas pelo GDS chegam ao ePHEM com a linha "Nome (email) via GDS:" antes do texto.
+ * Remove essa linha para comparar com o texto que o usuário escreveu.
+ */
+export function withoutGdsAuthorHeader(text: string): string {
+  const trimmed = text.trimStart();
+  const lineEnd = trimmed.indexOf('\n');
+  if (lineEnd < 0) return text;
+  const firstLine = trimmed.slice(0, lineEnd).trimEnd();
+  return firstLine.endsWith('via GDS:') ? trimmed.slice(lineEnd + 1) : text;
+}
+
 @Injectable()
 export class ReportIntegrationsService {
   private readonly logger = new Logger(ReportIntegrationsService.name);
@@ -794,6 +806,158 @@ export class ReportIntegrationsService {
 
   // ─── Sincronização de mensagens ──────────────────────────────
 
+  /**
+   * Grava as mensagens vindas do ePHEM: ignora as apagadas (corpo vazio), liga ao id remoto as que
+   * o próprio app enviou (eco) e grava as demais como recebidas.
+   */
+  private async storeRemoteMessages(
+    eventId: number,
+    remoteMessages: Array<Record<string, any>>,
+  ): Promise<void> {
+    const alreadyStored = await this.loadStoredRemoteIds(
+      eventId,
+      remoteMessages.map((m) => String(m.id)),
+    );
+    const sentWithoutRemoteId = await this.loadSentWithoutRemoteId(eventId);
+
+    for (const msg of remoteMessages) {
+      const externalId = String(msg.id);
+      const body = String(msg.message ?? msg.body ?? '');
+      const remoteCreatedAt = msg.createdAt ? new Date(msg.createdAt) : null;
+      // mensagem apagada no ePHEM (o Odoo mantém o registro com o corpo vazio)
+      if (!body.trim()) continue;
+
+      // enviada pelo app e já ligada ao id remoto: o texto guardado é o que o usuário escreveu; no ePHEM
+      // ela tem o cabeçalho com o autor, então não sobrescrevemos
+      if (alreadyStored.get(externalId) === 'outbound') continue;
+
+      const linked =
+        !alreadyStored.has(externalId) &&
+        (await this.linkEcho(
+          sentWithoutRemoteId,
+          externalId,
+          body,
+          remoteCreatedAt,
+        ));
+      if (!linked) {
+        await this.upsertInboundMessage(
+          eventId,
+          msg,
+          externalId,
+          remoteCreatedAt,
+        );
+      }
+    }
+  }
+
+  /**
+   * Ids remotos já gravados (com a direção): não podem ser reaproveitados para ligar uma mensagem
+   * enviada.
+   */
+  private async loadStoredRemoteIds(
+    eventId: number,
+    remoteIds: string[],
+  ): Promise<Map<string, string | undefined>> {
+    const rows: Array<{
+      external_message_id: string | null;
+      direction?: string;
+    }> = await this.integrationMessage.findMany({
+      where: {
+        integration_event_id: eventId,
+        external_message_id: { in: remoteIds },
+      },
+      select: { external_message_id: true, direction: true },
+    });
+    const stored = new Map<string, string | undefined>();
+    for (const row of rows) {
+      if (row.external_message_id) {
+        stored.set(row.external_message_id, row.direction);
+      }
+    }
+    return stored;
+  }
+
+  /**
+   * Mensagens que o app enviou sem id remoto (integradores antigos não devolvem o id no envio): voltam
+   * na sincronização como se fossem do ePHEM (eco).
+   */
+  private async loadSentWithoutRemoteId(
+    eventId: number,
+  ): Promise<Array<{ id: number; body: string | null }>> {
+    const rows: Array<{
+      id: number;
+      body: string | null;
+      direction?: string;
+      external_message_id?: string | null;
+    }> = await this.integrationMessage.findMany({
+      where: {
+        integration_event_id: eventId,
+        direction: 'outbound',
+        external_message_id: null,
+      },
+      orderBy: { created_at: 'asc' },
+    });
+    return rows.filter(
+      (m) => m.direction === 'outbound' && !m.external_message_id,
+    );
+  }
+
+  /**
+   * Se a mensagem remota é a própria mensagem enviada pelo app (mesmo texto), liga a enviada ao id
+   * remoto em vez de gravar uma cópia como recebida.
+   */
+  private async linkEcho(
+    sentWithoutRemoteId: Array<{ id: number; body: string | null }>,
+    externalId: string,
+    body: string,
+    remoteCreatedAt: Date | null,
+  ): Promise<boolean> {
+    const remoteText = withoutGdsAuthorHeader(body).trim();
+    const index = sentWithoutRemoteId.findIndex(
+      (m) => (m.body ?? '').trim() === remoteText,
+    );
+    if (index < 0) return false;
+    const [sent] = sentWithoutRemoteId.splice(index, 1);
+    await this.integrationMessage.update({
+      where: { id: sent.id },
+      data: {
+        external_message_id: externalId,
+        ...(remoteCreatedAt ? { remote_created_at: remoteCreatedAt } : {}),
+      },
+    });
+    return true;
+  }
+
+  private async upsertInboundMessage(
+    eventId: number,
+    msg: Record<string, any>,
+    externalId: string,
+    remoteCreatedAt: Date | null,
+  ): Promise<void> {
+    await this.integrationMessage.upsert({
+      where: {
+        integration_event_id_external_message_id: {
+          integration_event_id: eventId,
+          external_message_id: externalId,
+        },
+      },
+      create: {
+        integration_event_id: eventId,
+        external_message_id: externalId,
+        direction: 'inbound',
+        body: msg.message ?? msg.body ?? '',
+        author: msg.author ?? null,
+        remote_created_at: remoteCreatedAt,
+      },
+      update: {
+        body: msg.message ?? msg.body ?? '',
+        author: msg.author ?? null,
+        // corrige mensagens gravadas antes do mapeamento de `date` (ficaram com null)
+        ...(remoteCreatedAt ? { remote_created_at: remoteCreatedAt } : {}),
+      },
+    });
+  }
+
   async syncMessages(
     eventId: number,
     userId: number,
@@ -845,31 +1009,7 @@ export class ReportIntegrationsService {
       event.external_event_id,
     );
 
-    for (const msg of remoteMessages) {
-      const externalId = String(msg.id);
-      await this.integrationMessage.upsert({
-        where: {
-          integration_event_id_external_message_id: {
-            integration_event_id: eventId,
-            external_message_id: externalId,
-          },
-        },
-        create: {
-          integration_event_id: eventId,
-          external_message_id: externalId,
-          direction: 'inbound',
-          body: msg.message ?? msg.body ?? '',
-          author: msg.author ?? null,
-          remote_created_at: msg.createdAt
-            ? new Date(msg.createdAt)
-            : null,
-        },
-        update: {
-          body: msg.message ?? msg.body ?? '',
-          author: msg.author ?? null,
-        },
-      });
-    }
+    await this.storeRemoteMessages(eventId, remoteMessages);
 
     const allMessages =
       await this.integrationMessage.findMany({
@@ -877,7 +1017,10 @@ export class ReportIntegrationsService {
         orderBy: { created_at: 'asc' },
       });
 
-    return allMessages.map((m) => this.mapMessageToDto(m));
+    // esconde mensagens sem texto (apagadas no ePHEM antes desta correcao)
+    return allMessages
+      .filter((m: { body?: string | null }) => !!m.body?.trim())
+      .map((m) => this.mapMessageToDto(m));
   }
 
   /**
@@ -1014,10 +1157,17 @@ export class ReportIntegrationsService {
 
     const authToken = authTokenFromIntegrationConfig(config.auth_config);
 
+    // quem escreveu: no ePHEM a nota sai como "GDS App", então o integrador põe nome e e-mail no cabeçalho
+    const author = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { name: true, email: true },
+    });
+
     const response = await this.ephemClient.sendMessage(
       { baseUrl, authToken, timeoutMs: config.timeout_ms },
       event.external_event_id,
       message,
+      author ?? undefined,
     );
 
     const saved = await this.integrationMessage.create({
@@ -1074,7 +1224,19 @@ export class ReportIntegrationsService {
       stage = index.get(String(event.external_event_id)) ?? null;
     }
 
-    return this.mapEventToDto(event, stage);
+    const dto = this.mapEventToDto(event, stage);
+    if (!event.external_event_id) return dto;
+
+    // O app abre a conversa por aqui (e não por GET :eventId/messages): sincroniza com o ePHEM para
+    // as respostas da equipe chegarem sem depender de alguém abrir o sinal no GDS Web.
+    try {
+      return { ...dto, messages: await this.syncMessages(event.id, userId) };
+    } catch (error) {
+      this.logger.warn(
+        `Falha ao sincronizar mensagens do evento ${event.id}; devolvendo as já gravadas: ${errorMessageFromUnknown(error)}`,
+      );
+      return dto;
+    }
   }
 
   /**
@@ -1444,7 +1606,9 @@ export class ReportIntegrationsService {
       externalSignalStageLabel: externalSignalStage?.label ?? null,
       createdAt: event.created_at,
       updatedAt: event.updated_at,
-      messages: event.messages?.map((m: any) => this.mapMessageToDto(m)),
+      messages: event.messages
+        ?.filter((m: any) => !!m.body?.trim())
+        .map((m: any) => this.mapMessageToDto(m)),
     };
   }
 
