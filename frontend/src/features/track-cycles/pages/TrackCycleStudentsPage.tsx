@@ -20,7 +20,9 @@ import {
   ArrowBack as ArrowBackIcon,
   Add as AddIcon,
   OpenInNew as OpenInNewIcon,
+  FileDownload as FileDownloadIcon,
 } from '@mui/icons-material';
+import { downloadStudentsCsv } from '../utils/studentsCsv';
 import DataTable, { type Column } from '../../../components/common/DataTable';
 import LoadingSpinner from '../../../components/common/LoadingSpinner';
 import ErrorAlert from '../../../components/common/ErrorAlert';
@@ -88,6 +90,11 @@ export default function TrackCycleStudentsPage() {
           <Typography variant="caption" color="text.secondary">
             {row.participation.user.email}
           </Typography>
+          {row.participation.user.external_identifier && (
+            <Typography variant="caption" color="text.secondary">
+              Matrícula: {row.participation.user.external_identifier}
+            </Typography>
+          )}
         </Stack>
       ),
     },
@@ -202,13 +209,23 @@ export default function TrackCycleStudentsPage() {
               Contexto: {cycle.context?.name}
             </Typography>
           </Box>
-          <Button
-            variant="contained"
-            startIcon={<AddIcon />}
-            onClick={() => setAddDialogOpen(true)}
-          >
-            Adicionar participante
-          </Button>
+          <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+            <Button
+              variant="outlined"
+              startIcon={<FileDownloadIcon />}
+              onClick={() => downloadStudentsCsv(students ?? [], cycle.name)}
+              disabled={totalStudents === 0}
+            >
+              Exportar CSV
+            </Button>
+            <Button
+              variant="contained"
+              startIcon={<AddIcon />}
+              onClick={() => setAddDialogOpen(true)}
+            >
+              Adicionar participante
+            </Button>
+          </Stack>
         </Stack>
       </Paper>
 

@@ -124,6 +124,7 @@ export interface StudentProgress {
       id: number;
       name: string;
       email: string;
+      external_identifier?: string | null;
     };
   };
 }
