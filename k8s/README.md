@@ -82,6 +82,16 @@ kubectl describe ingress -n gds gds-backend-ingress
 
 Esperado: coluna **`CLASS` = `nginx`**, e após propagação **`ADDRESS`** com o IP/hostname do LoadBalancer do ingress-nginx (pode levar um ou dois minutos).
 
+### IP real do cliente
+
+A auditoria e o limite de tentativas de login dependem do IP real. No k3s com **Traefik**, o Service vem com `externalTrafficPolicy: Cluster` e o IP chega como `10.42.x.x`; aplicar uma vez por cluster:
+
+```bash
+kubectl apply -f k8s/traefik-ip-real.yaml
+```
+
+Afeta todos os sites do cluster e não é aplicado pelo CI. No **Ingress NGINX**, conferir que o Service do controller usa `externalTrafficPolicy: Local`.
+
 ## Secrets e ConfigMaps
 
 ### Secrets necessários

@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import './tracing';
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { ValidationPipe } from '@nestjs/common';
 import { SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
@@ -8,11 +9,17 @@ import { buildOpenApiDocument } from './openapi/build-openapi-document';
 import { Logger } from 'nestjs-pino';
 import * as bodyParser from 'body-parser';
 import { applyGdsChannelMiddleware } from './common/http/gds-channel.middleware';
+import { TRUSTED_PROXIES } from './common/http/client-ip';
 import { applyRequestCacheMiddleware } from './common/request-cache/request-cache.middleware';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule, { bufferLogs: true });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    bufferLogs: true,
+  });
   app.useLogger(app.get(Logger));
+
+  // Sem isto req.ip seria o do ingress, e não o do usuário.
+  app.set('trust proxy', TRUSTED_PROXIES);
 
   // Configurar CORS
   app.enableCors({

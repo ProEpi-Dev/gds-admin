@@ -41,6 +41,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { AllowDuringMaintenance } from '../common/decorators/allow-during-maintenance.decorator';
 import { Request } from 'express';
 import { buildAuditRequestContext } from '../audit-log/audit-request-context.util';
+import { resolveClientIp } from '../common/http/client-ip';
 
 @ApiTags('Users')
 @ApiBearerAuth('bearerAuth')
@@ -344,15 +345,10 @@ export class UsersController {
     @Req() request: Request,
     @Headers('user-agent') userAgent?: string,
   ): Promise<void> {
-    const ipAddress =
-      request.ip ||
-      (request.headers['x-forwarded-for'] as string)?.split(',')[0] ||
-      request.socket.remoteAddress;
-
     return this.usersService.acceptLegalDocuments(
       user.userId,
       acceptLegalDocumentsDto,
-      ipAddress,
+      resolveClientIp(request),
       userAgent,
     );
   }

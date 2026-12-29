@@ -1,6 +1,7 @@
 import { HttpException, HttpStatus, ArgumentsHost } from '@nestjs/common';
 import { Response } from 'express';
 import { HttpExceptionFilter } from './http-exception.filter';
+import { TooManyAttemptsException } from '../rate-limit/too-many-attempts.exception';
 
 describe('HttpExceptionFilter', () => {
   let filter: HttpExceptionFilter;
@@ -126,6 +127,13 @@ describe('HttpExceptionFilter', () => {
         },
       });
     });
+  });
+
+  it('envia Retry-After quando há limite de tentativas', () => {
+    filter.catch(new TooManyAttemptsException(90_000), mockArgumentsHost);
+
+    expect(mockResponse.status).toHaveBeenCalledWith(429);
+    expect(mockResponse.setHeader).toHaveBeenCalledWith('Retry-After', '90');
   });
 
   describe('manutenção', () => {

@@ -16,6 +16,7 @@ import {
   ApiBearerAuth,
 } from '@nestjs/swagger';
 import { AuthService } from './auth.service';
+import { AuthRateLimitService } from './auth-rate-limit.service';
 import { LoginDto } from './dto/login.dto';
 import { LoginResponseDto } from './dto/login-response.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
@@ -30,12 +31,16 @@ import { RefreshResponseDto } from './dto/refresh-response.dto';
 import { Public } from '../common/decorators/public.decorator';
 import { AllowDuringMaintenance } from '../common/decorators/allow-during-maintenance.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { resolveClientIp } from '../common/http/client-ip';
 import { Request } from 'express';
 
 @ApiTags('Authentication')
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  constructor(
+    private readonly authService: AuthService,
+    private readonly rateLimit: AuthRateLimitService,
+  ) {}
 
   @Public()
   @AllowDuringMaintenance()
@@ -52,16 +57,18 @@ export class AuthController {
     status: 401,
     description: 'Credenciais inválidas',
   })
+  @ApiResponse({
+    status: 429,
+    description: 'Muitas tentativas; ver o header Retry-After',
+  })
   async login(
     @Body() loginDto: LoginDto,
     @Req() req: Request,
   ): Promise<LoginResponseDto> {
-    const clientIp =
-      (req as any).ip ??
-      req.socket?.remoteAddress ??
-      req.headers?.['x-forwarded-for']?.toString() ??
-      undefined;
-    return this.authService.login(loginDto, clientIp);
+    const clientIp = resolveClientIp(req);
+    return this.rateLimit.guardLogin(loginDto.email, clientIp, () =>
+      this.authService.login(loginDto, clientIp),
+    );
   }
 
   @Public()
@@ -144,9 +151,19 @@ export class AuthController {
     status: 200,
     description: 'Se o email estiver cadastrado, as instruções serão enviadas',
   })
+  @ApiResponse({
+    status: 429,
+    description: 'Muitas tentativas; ver o header Retry-After',
+  })
   async forgotPassword(
     @Body() forgotPasswordDto: ForgotPasswordDto,
+    @Req() req: Request,
   ): Promise<{ message: string }> {
+    this.rateLimit.assertCanRequestEmail(
+      'password-reset',
+      forgotPasswordDto.email,
+      resolveClientIp(req),
+    );
     return this.authService.requestPasswordReset(forgotPasswordDto.email);
   }
 
@@ -206,12 +223,11 @@ export class AuthController {
     @Req() request: Request,
     @Headers('user-agent') userAgent?: string,
   ): Promise<SignupResponseDto> {
-    const ipAddress =
-      request.ip ||
-      (request.headers['x-forwarded-for'] as string)?.split(',')[0] ||
-      request.socket.remoteAddress;
-
-    return this.authService.signup(signupDto, ipAddress, userAgent);
+    return this.authService.signup(
+      signupDto,
+      resolveClientIp(request),
+      userAgent,
+    );
   }
 
   @Public()
@@ -235,9 +251,19 @@ export class AuthController {
   })
   @ApiBody({ type: RequestEmailVerificationDto })
   @ApiResponse({ status: 200 })
+  @ApiResponse({
+    status: 429,
+    description: 'Muitas tentativas; ver o header Retry-After',
+  })
   async requestEmailVerification(
     @Body() dto: RequestEmailVerificationDto,
+    @Req() req: Request,
   ): Promise<{ message: string }> {
+    this.rateLimit.assertCanRequestEmail(
+      'email-verification',
+      dto.email,
+      resolveClientIp(req),
+    );
     return this.authService.requestEmailVerificationPublic(dto.email);
   }
 }

@@ -22,6 +22,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
     let code = 'INTERNAL_SERVER_ERROR';
     let details: any[] | undefined;
     let maintenance: MaintenanceInfoDto | undefined;
+    let retryAfterSeconds: number | undefined;
 
     if (exception instanceof HttpException) {
       status = exception.getStatus();
@@ -35,6 +36,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
         code = responseObj.code || exception.name;
         details = responseObj.details;
         maintenance = responseObj.maintenance;
+        retryAfterSeconds = responseObj.retryAfterSeconds;
       }
     } else if (exception instanceof Error) {
       message = exception.message;
@@ -51,6 +53,9 @@ export class HttpExceptionFilter implements ExceptionFilter {
     };
 
     HttpExceptionFilter.applyRetryAfter(response, maintenance);
+    if (retryAfterSeconds) {
+      response.setHeader('Retry-After', String(retryAfterSeconds));
+    }
     response.status(status).json(errorResponse);
   }
 

@@ -1,13 +1,16 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { UnauthorizedException, BadRequestException } from '@nestjs/common';
 import { AuthController } from './auth.controller';
+import { getLoggerToken } from 'nestjs-pino';
 import { AuthService } from './auth.service';
+import { AuthRateLimitService } from './auth-rate-limit.service';
 import { LoginDto } from './dto/login.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 
 describe('AuthController', () => {
   let controller: AuthController;
   let authService: AuthService;
+  const publicReq = { ip: '200.130.1.1' } as any;
 
   const mockLoginResponse = {
     token: 'mockToken',
@@ -38,7 +41,13 @@ describe('AuthController', () => {
             requestPasswordReset: jest.fn(),
             resetPassword: jest.fn(),
             signup: jest.fn(),
+            requestEmailVerificationPublic: jest.fn(),
           },
+        },
+        AuthRateLimitService,
+        {
+          provide: getLoggerToken(AuthRateLimitService.name),
+          useValue: { warn: jest.fn() },
         },
       ],
     }).compile();
@@ -218,10 +227,38 @@ describe('AuthController', () => {
         .spyOn(authService, 'requestPasswordReset')
         .mockResolvedValue(message);
 
-      const result = await controller.forgotPassword(dto);
+      const result = await controller.forgotPassword(dto, publicReq);
 
       expect(result).toEqual(message);
       expect(authService.requestPasswordReset).toHaveBeenCalledWith(dto.email);
+    });
+
+    it('para de enviar emails ao mesmo endereço depois do limite', async () => {
+      const dto = { email: 'user@example.com' };
+      for (let i = 0; i < 5; i++) {
+        await controller.forgotPassword(dto, publicReq);
+      }
+
+      await expect(controller.forgotPassword(dto, publicReq)).rejects.toThrow(
+        'Muitas tentativas',
+      );
+      expect(authService.requestPasswordReset).toHaveBeenCalledTimes(5);
+    });
+  });
+
+  describe('requestEmailVerification', () => {
+    it('reenvia até o limite por endereço', async () => {
+      const dto = { email: 'user@example.com' };
+      for (let i = 0; i < 5; i++) {
+        await controller.requestEmailVerification(dto, publicReq);
+      }
+
+      await expect(
+        controller.requestEmailVerification(dto, publicReq),
+      ).rejects.toThrow('Muitas tentativas');
+      expect(authService.requestEmailVerificationPublic).toHaveBeenCalledTimes(
+        5,
+      );
     });
   });
 
