@@ -1,4 +1,5 @@
 import { Request } from 'express';
+import { resolveClientIp } from '../common/http/client-ip';
 import { AuditRequestContext } from './audit-log.service';
 
 function firstHeaderString(
@@ -21,7 +22,7 @@ export function buildAuditRequestContext(req: Request): AuditRequestContext {
   return {
     requestId: requestId ?? ((req as Request & { id?: string }).id ?? null),
     channel: channel ?? 'api',
-    ipAddress: req.ip ?? null,
+    ipAddress: resolveClientIp(req) ?? null,
     userAgent: userAgent ?? null,
   };
 }

@@ -65,6 +65,8 @@ paths:
                 $ref: '#/components/schemas/LoginResponseDto'
         '401':
           description: Credenciais inválidas
+        '429':
+          description: Muitas tentativas; ver o header Retry-After
       summary: Autenticar usuário
       tags: &ref_0
         - Authentication
@@ -148,6 +150,8 @@ paths:
       responses:
         '200':
           description: Se o email estiver cadastrado, as instruções serão enviadas
+        '429':
+          description: Muitas tentativas; ver o header Retry-After
         '503': *ref_1
       summary: Solicitar redefinição de senha
       tags: *ref_0
@@ -234,6 +238,8 @@ paths:
       responses:
         '200':
           description: ''
+        '429':
+          description: Muitas tentativas; ver o header Retry-After
         '503': *ref_1
       summary: Solicitar reenvio do email de confirmação
       tags: *ref_0
@@ -2840,7 +2846,7 @@ paths:
         - name: search
           required: false
           in: query
-          description: Buscar por nome ou email do usuário (busca no servidor)
+          description: Buscar por nome, email ou identificador externo (matrícula) do usuário (busca no servidor)
           schema:
             example: João
             type: string
@@ -4372,6 +4378,32 @@ paths:
       description: 'Visão geral de conclusões de atividades (quiz/conteúdo) por ciclo, participante e data. Filtros: ciclo, participante, tipo, nome da atividade, período.'
       operationId: TrackProgressController_getExecutions
       parameters:
+        - name: page
+          required: false
+          in: query
+          description: Número da página
+          schema:
+            minimum: 1
+            default: 1
+            example: 1
+            type: number
+        - name: pageSize
+          required: false
+          in: query
+          description: Tamanho da página
+          schema:
+            minimum: 1
+            maximum: 100
+            default: 20
+            example: 20
+            type: number
+        - name: contextId
+          required: false
+          in: query
+          description: Contexto das participações. Obrigatório para admin; manager usa os contextos que gerencia.
+          schema:
+            example: 1
+            type: number
         - name: trackCycleId
           required: false
           in: query
@@ -5662,6 +5694,7 @@ components:
         version:
           description: Versão ativa mais recente do formulário
           nullable: true
+          type: object
           allOf:
             - $ref: '#/components/schemas/FormVersionResponseDto'
       required:
@@ -5686,6 +5719,7 @@ components:
         participation:
           description: Participação ativa do usuário
           nullable: true
+          type: object
           allOf:
             - $ref: '#/components/schemas/ParticipationLoginDto'
         defaultForms:
@@ -6661,10 +6695,12 @@ components:
         form:
           nullable: true
           description: Formulário profile_extra do contexto da participação ativa (um por contexto; usa o de menor id se houver vários)
+          type: object
           allOf:
             - $ref: '#/components/schemas/ProfileExtraFormWithVersionDto'
         submission:
           nullable: true
+          type: object
           allOf:
             - $ref: '#/components/schemas/ProfileExtraSubmissionDto'
     SaveParticipationProfileExtraDto:
@@ -7953,6 +7989,11 @@ components:
           type: string
           description: Email do usuário (quando includeUser=true na listagem)
           example: joao@example.com
+        userExternalIdentifier:
+          type: string
+          description: Identificador externo do usuário, como a matrícula (quando includeUser=true na listagem)
+          example: '251011844'
+          nullable: true
       required:
         - id
         - userId

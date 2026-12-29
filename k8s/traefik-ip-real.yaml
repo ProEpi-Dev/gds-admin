@@ -1,0 +1,20 @@
+# IP real do cliente no Traefik que acompanha o k3s (só clusters com Traefik).
+#
+# Com externalTrafficPolicy Cluster (padrão), o balanceador do k3s troca a origem
+# por um IP interno (10.42.x.x) antes do Traefik, e o X-Forwarded-For já chega
+# errado ao backend. Local preserva a origem; exige um pod do Traefik no nó que
+# recebe o tráfego, o que é sempre verdade em cluster de nó único.
+#
+# Não é aplicado pelo CI: afeta todos os sites servidos pelo cluster.
+#   kubectl apply -f k8s/traefik-ip-real.yaml
+# Desfazer: apagar este recurso e voltar o Service traefik para Cluster.
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    service:
+      spec:
+        externalTrafficPolicy: Local

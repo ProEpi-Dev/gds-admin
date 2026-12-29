@@ -4,6 +4,7 @@ import { PassportModule } from '@nestjs/passport';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
+import { AuthRateLimitService } from './auth-rate-limit.service';
 import { JwtStrategy } from './strategies/jwt.strategy';
 import { PrismaModule } from '../prisma/prisma.module';
 import { LegalDocumentsModule } from '../legal-documents/legal-documents.module';
@@ -29,7 +30,7 @@ import { LegalDocumentsModule } from '../legal-documents/legal-documents.module'
     LegalDocumentsModule,
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy],
+  providers: [AuthService, AuthRateLimitService, JwtStrategy],
   exports: [AuthService],
 })
 export class AuthModule {}
