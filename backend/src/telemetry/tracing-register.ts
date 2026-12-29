@@ -37,7 +37,7 @@ export function registerOpenTelemetry(): void {
     ...(shouldEmitErrorLogsToLoki()
       ? {
           logRecordProcessors: [
-            new BatchLogRecordProcessor(new OTLPLogExporter()),
+            new BatchLogRecordProcessor({ exporter: new OTLPLogExporter() }),
           ],
         }
       : {}),
